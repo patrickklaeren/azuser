@@ -1,0 +1,56 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:Azuser.Client.Views.Login"
+             x:Class="Azuser.Client.Views.Login.Login"
+             x:DataType="local:LoginViewModel">
+  <Grid ColumnDefinitions="2*,3*">
+    <Grid ClipToBounds="True">
+      <Grid.Background>
+        <LinearGradientBrush StartPoint="0%,0%" EndPoint="80%,100%">
+          <GradientStop Color="#102D54" Offset="0" />
+          <GradientStop Color="#075391" Offset="0.62" />
+          <GradientStop Color="#007FA1" Offset="1" />
+        </LinearGradientBrush>
+      </Grid.Background>
+      <Viewbox Stretch="UniformToFill" Opacity="0.55">
+        <Canvas Width="400" Height="660">
+          <Path Stroke="#4F9BD8" StrokeThickness="1"
+                Data="M-30,40 L100,115 230,40 230,-50 M100,115 V170 L-30,245 M170,-30 V10 L-30,125 M230,40 L430,155 M330,98 V30 L430,-28" />
+          <Path Stroke="#55CFE4" StrokeThickness="1"
+                Data="M-40,470 L100,551 230,476 440,597 M100,551 V700 M-40,540 L100,621 360,471 360,410 450,358 M230,476 V444 L430,329 M300,700 V587 L440,506 M-20,690 L100,621" />
+          <Ellipse Width="8" Height="8" Canvas.Left="96" Canvas.Top="111" Fill="#A5EEFF" />
+          <Ellipse Width="8" Height="8" Canvas.Left="326" Canvas.Top="94" Fill="#A5EEFF" />
+          <Ellipse Width="8" Height="8" Canvas.Left="226" Canvas.Top="472" Fill="#A5EEFF" />
+          <Ellipse Width="8" Height="8" Canvas.Left="96" Canvas.Top="617" Fill="#A5EEFF" />
+          <Ellipse Width="8" Height="8" Canvas.Left="356" Canvas.Top="467" Fill="#A5EEFF" />
+        </Canvas>
+      </Viewbox>
+      <StackPanel VerticalAlignment="Center" Spacing="20">
+        <Image Width="112" Source="/Resources/Logo_light.png" Stretch="Uniform" />
+        <TextBlock Text="SQL Server user management" HorizontalAlignment="Center" Foreground="White" />
+      </StackPanel>
+    </Grid>
+
+    <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel MaxWidth="376" Margin="40,28" VerticalAlignment="Center">
+        <TextBlock Classes="title" Text="Connect to server" />
+        <TextBlock Classes="secondary" Margin="0,6,0,10" Text="Sign in to Azure SQL or SQL Server." />
+        <StackPanel IsEnabled="{Binding !IsBusy}">
+          <TextBlock Classes="label" Text="Server address" />
+          <TextBox x:Name="Server" Text="{Binding ServerAddress}" PlaceholderText="server.database.windows.net"
+                   AutomationProperties.Name="Server address" />
+          <TextBlock Classes="label" Text="Username" />
+          <TextBox x:Name="User" Text="{Binding Username}" AutomationProperties.Name="Username" />
+          <TextBlock Classes="label" Text="Password" />
+          <TextBox x:Name="Password" Text="{Binding Password}" PasswordChar="●" AutomationProperties.Name="Password" />
+          <CheckBox Margin="0,12,0,14" Content="Remember server and username" IsChecked="{Binding Remember}" />
+          <TextBlock Classes="error" IsVisible="{Binding Error, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                     Text="{Binding Error}" />
+          <Button x:Name="Connect" Classes="accent" HorizontalAlignment="Stretch" Height="42" IsDefault="True"
+                  Content="Connect" FontWeight="SemiBold" Command="{Binding ConnectAsync}" />
+        </StackPanel>
+        <ProgressBar Height="3" IsVisible="{Binding IsBusy}" IsIndeterminate="{Binding IsBusy}" />
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

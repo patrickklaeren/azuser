@@ -1,0 +1,66 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:Azuser.Client.Views.Explorer"
+             xmlns:model="using:Azuser.Services.Model"
+             x:Class="Azuser.Client.Views.Explorer.ServerExplorer"
+             x:DataType="local:ServerExplorerViewModel">
+  <Grid RowDefinitions="Auto,3,Auto,*">
+    <Border Background="#10345C" Padding="24,16">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
+        <Path Stroke="#8FDEFF" StrokeThickness="1.7" VerticalAlignment="Center"
+              Data="M1,6 C1,0 27,0 27,6 C27,12 1,12 1,6 V24 C1,30 27,30 27,24 V6 M1,15 C1,21 27,21 27,15" />
+        <StackPanel Grid.Column="1" Spacing="2">
+          <TextBlock Foreground="White" FontWeight="SemiBold" Text="{Binding ServerAddress}" FontSize="17"
+                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ServerAddress}" />
+          <TextBlock Foreground="#C7E3FB" Text="{Binding Username}" TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+        <ThemeVariantScope Grid.Column="2" RequestedThemeVariant="Dark">
+          <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" IsEnabled="{Binding !IsBusy}">
+            <Button Content="Refresh" Command="{Binding RefreshAsync}" />
+            <Button Content="Disconnect" Command="{Binding Disconnect}" />
+          </StackPanel>
+        </ThemeVariantScope>
+      </Grid>
+    </Border>
+    <ProgressBar Grid.Row="1" Height="3" IsVisible="{Binding IsBusy}" IsIndeterminate="{Binding IsBusy}" />
+    <ScrollViewer Grid.Row="2" MaxHeight="96" Margin="24,0"
+                  IsVisible="{Binding Error, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+      <TextBlock Classes="error" Text="{Binding Error}" />
+    </ScrollViewer>
+
+    <TabControl Grid.Row="3" Margin="20,8,20,20" IsEnabled="{Binding !IsBusy}">
+      <TabItem Header="Logins">
+        <Grid RowDefinitions="*,Auto" RowSpacing="16">
+          <DataGrid x:Name="LoginTable" ItemsSource="{Binding Logins}" SelectedItem="{Binding SelectedLogin, Mode=TwoWay}">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="Login" Width="*" MinWidth="132" x:DataType="model:ServerLogin"
+                                  Binding="{Binding Name}" SortMemberPath="Name" />
+              <DataGridTextColumn Header="ID" Width="60" x:DataType="model:ServerLogin"
+                                  Binding="{Binding PrincipalId}" SortMemberPath="PrincipalId" />
+              <DataGridTextColumn Header="Default database" Width="*" MinWidth="144" x:DataType="model:ServerLogin"
+                                  Binding="{Binding DefaultDatabase}" SortMemberPath="DefaultDatabase" />
+              <DataGridTextColumn Header="Created" Width="166" x:DataType="model:ServerLogin"
+                                  Binding="{Binding Created, StringFormat='{}{0:dd/MM/yyyy HH:mm:ss}'}" SortMemberPath="Created" />
+              <DataGridTextColumn Header="Last modified" Width="166" x:DataType="model:ServerLogin"
+                                  Binding="{Binding LastModified, StringFormat='{}{0:dd/MM/yyyy HH:mm:ss}'}" SortMemberPath="LastModified" />
+              <DataGridCheckBoxColumn Header="Disabled" Width="94" x:DataType="model:ServerLogin"
+                                     Binding="{Binding IsDisabled}" SortMemberPath="IsDisabled" />
+            </DataGrid.Columns>
+          </DataGrid>
+          <StackPanel Grid.Row="1" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="10">
+            <Button Content="Delete login" IsEnabled="{Binding CanDelete}" Click="DeleteLogin" />
+            <Button Content="Edit roles" IsEnabled="{Binding CanEdit}" Click="EditLogin" />
+            <Button Classes="accent" Content="Add login" Click="AddLogin" />
+          </StackPanel>
+        </Grid>
+      </TabItem>
+      <TabItem Header="Databases">
+        <DataGrid ItemsSource="{Binding Databases}">
+          <DataGrid.Columns>
+            <DataGridTextColumn Header="Database name" Width="*" x:DataType="model:Database" Binding="{Binding Name}" SortMemberPath="Name" />
+          </DataGrid.Columns>
+        </DataGrid>
+      </TabItem>
+    </TabControl>
+  </Grid>
+</UserControl>

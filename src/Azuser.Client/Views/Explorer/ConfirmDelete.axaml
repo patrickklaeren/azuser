@@ -1,0 +1,15 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Azuser.Client.Views.Explorer.ConfirmDelete" x:DataType="x:String"
+        Title="Delete login" Width="430" SizeToContent="Height" CanResize="False"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <StackPanel Margin="24" Spacing="14">
+    <TextBlock FontWeight="SemiBold" FontSize="20" TextWrapping="Wrap"
+               Text="{Binding ., StringFormat='Delete login “{0}”?'}" />
+    <TextBlock Classes="secondary" Text="This permanently removes the login from the server. It will no longer be able to sign in." />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,8,0,0">
+      <Button Content="Cancel" IsCancel="True" Click="Cancel" />
+      <Button Classes="danger" Content="Delete login" Click="Confirm" />
+    </StackPanel>
+  </StackPanel>
+</Window>

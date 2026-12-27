@@ -1,495 +1,250 @@
-﻿using System;
-using System.Collections.Generic;
 using System.Data;
-using System.Data.SqlClient;
-using System.Linq;
 using Azuser.Services.Helpers;
 using Azuser.Services.Model;
+using Microsoft.Data.SqlClient;
 
-namespace Azuser.Services
+namespace Azuser.Services;
+
+public sealed class DatabaseService : IDatabaseService
 {
-    public interface IDatabaseService
+    public async Task<ConnectionResult> ValidateConnectionAsync(string serverAddress, string username, string password,
+        CancellationToken cancellationToken = default)
     {
-        ConnectionResult ValidateConnection(string serverAddress, string username, string password);
-        List<Database> GetDatabasesForServer(string serverAddress, string username, string password);
-        List<ServerLogin> GetLoginsForServer(string serverAddress, string username, string password);
-
-        List<DatabaseRole> GetRolesForUserInDatabase(string serverAddress, string username,
-            string password, string catalog, string loginUsername);
-
-        OperationResult AddLogin(string serverAddress, string username,
-            string password, string loginUsername, string loginPassword);
-
-        OperationResult DeleteLogin(string serverAddress, string username,
-            string password, string loginUsername);
-
-        OperationResult AddRoleForUser(string serverAddress, string username,
-            string password, string catalog, string loginUsername, string roleName);
-
-        OperationResult DeleteRoleForUser(string serverAddress, string username,
-            string password, string catalog, string loginUsername, string roleName);
-    }
-
-    public sealed class DatabaseService : IDatabaseService
-    {
-        public ConnectionResult ValidateConnection(string serverAddress, string username, string password)
+        await using var connection = CreateConnection(serverAddress, username, password);
+        try
         {
-            const string CONNECTION_COULD_NOT_BE_ESTABLISHED_CODE =
-                "error: 40 - Could not open a connection to SQL Server";
-
-            const string BLOCKED_BY_FIREWALL_CODE =
-                "is not allowed to access the server. To enable access, use the Windows Azure Management Portal or run sp_set_firewall_rule";
-
-            if (string.IsNullOrWhiteSpace(serverAddress))
-                throw new ArgumentNullException(nameof(serverAddress));
-
-            if (string.IsNullOrWhiteSpace(username))
-                throw new ArgumentNullException(nameof(username));
-
-            if (string.IsNullOrWhiteSpace(password))
-                throw new ArgumentNullException(nameof(password));
-
-            var connectionString = ConnectionStringBuilder.FromCredentials(serverAddress, username, password);
-
-            try
-            {
-                using (var connection = new SqlConnection(connectionString))
-                {
-                    connection.Open();
-                }
-            }
-            catch (SqlException e)
-            {
-                if (e.Message.Contains(CONNECTION_COULD_NOT_BE_ESTABLISHED_CODE))
-                {
-                    return new ConnectionResult(false, "The target server is either not turned on, accepting connections or doesn't exist. No connection could be opened. Error: 40");
-                }
-
-                if (e.Message.Contains(BLOCKED_BY_FIREWALL_CODE))
-                {
-                    return new ConnectionResult(false, "The target server is refusing connections from this IP. To enable access use the Windows Azure Management Portal or run sp_set_firewall_rule");
-                }
-
-                throw;
-            }
-
+            await connection.OpenAsync(cancellationToken);
             return new ConnectionResult(true);
         }
-
-        public List<Database> GetDatabasesForServer(string serverAddress, string username, string password)
+        catch (SqlException ex) when (ex.Number == 40615)
         {
-            if (string.IsNullOrWhiteSpace(serverAddress))
-                throw new ArgumentNullException(nameof(serverAddress));
+            return new ConnectionResult(false, "The Azure SQL firewall does not allow connections from this IP address.");
+        }
+        catch (SqlException ex) when (ex.Number == 18456)
+        {
+            return new ConnectionResult(false, "Login failed. Check the username and password.");
+        }
+        catch (SqlException ex)
+        {
+            return new ConnectionResult(false,
+                $"Could not connect to SQL Server (error {ex.Number}). Check the server address, network access and TLS certificate.");
+        }
+    }
 
-            if (string.IsNullOrWhiteSpace(username))
-                throw new ArgumentNullException(nameof(username));
+    public async Task<List<Database>> GetDatabasesForServerAsync(string serverAddress, string username, string password,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection(serverAddress, username, password);
+        await connection.OpenAsync(cancellationToken);
+        using var command = new SqlCommand("SELECT name FROM sys.databases ORDER BY name", connection);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
-            if (string.IsNullOrWhiteSpace(password))
-                throw new ArgumentNullException(nameof(password));
+        var databases = new List<Database>();
+        while (await reader.ReadAsync(cancellationToken))
+            databases.Add(new Database(reader.GetString(0)));
 
-            var databases = new List<Database>();
+        return databases;
+    }
 
-            var connectionString = ConnectionStringBuilder.FromCredentials(serverAddress, username, password);
+    public async Task<List<ServerLogin>> GetLoginsForServerAsync(string serverAddress, string username, string password,
+        CancellationToken cancellationToken = default)
+    {
+        const string query = """
+            SELECT name, principal_id, CAST(is_disabled AS bit), create_date, modify_date, default_database_name
+            FROM sys.sql_logins
+            ORDER BY name
+            """;
 
-            using (var connection = new SqlConnection(connectionString))
-            {
-                connection.Open();
+        await using var connection = CreateConnection(serverAddress, username, password);
+        await connection.OpenAsync(cancellationToken);
+        using var command = new SqlCommand(query, connection);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
-                using (var command = new SqlCommand("SELECT * FROM sys.databases", connection))
-                using (var reader = command.ExecuteReader())
-                {
-                    while (reader.Read())
-                    {
-                        var databaseName = reader.GetString(0);
-                        databases.Add(new Database(databaseName));
-                    }
-                }
-            }
-
-            return databases;
+        var logins = new List<ServerLogin>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            logins.Add(new ServerLogin(reader.GetString(0), reader.GetInt32(1), reader.GetBoolean(2),
+                reader.GetDateTime(3), reader.GetDateTime(4), reader.IsDBNull(5) ? "" : reader.GetString(5)));
         }
 
-        public List<ServerLogin> GetLoginsForServer(string serverAddress, string username, string password)
+        return logins;
+    }
+
+    public async Task<OperationResult> AddLoginAsync(string serverAddress, string username, string password,
+        string loginUsername, string loginPassword, CancellationToken cancellationToken = default)
+    {
+        if (!IsValidLoginField(loginUsername) || !IsValidLoginField(loginPassword))
+            return new OperationResult(false, "Login names and passwords can contain up to 128 characters and no null characters.");
+
+        await using var connection = CreateConnection(serverAddress, username, password);
+        await connection.OpenAsync(cancellationToken);
+        using var command = new SqlCommand(SqlStatements.CreateLogin(loginUsername, loginPassword), connection);
+        try
         {
-            if (string.IsNullOrWhiteSpace(serverAddress))
-                throw new ArgumentNullException(nameof(serverAddress));
-
-            if (string.IsNullOrWhiteSpace(username))
-                throw new ArgumentNullException(nameof(username));
-
-            if (string.IsNullOrWhiteSpace(password))
-                throw new ArgumentNullException(nameof(password));
-
-            var logins = new List<ServerLogin>();
-
-            var connectionString = ConnectionStringBuilder.FromCredentials(serverAddress, username, password);
-
-            using (var connection = new SqlConnection(connectionString))
-            {
-                connection.Open();
-
-                using (var command = new SqlCommand("SELECT * FROM sys.sql_logins", connection))
-                using (var reader = command.ExecuteReader())
-                {
-                    while (reader.Read())
-                    {
-                        var userName = reader.GetString(0);
-                        var principalId = reader.GetInt32(1);
-                        var isDisabled = reader.GetBoolean(5);
-                        var created = reader.GetDateTime(6);
-                        var lastModified = reader.GetDateTime(7);
-                        var defaultDatabase = reader.GetString(8);
-
-                        logins.Add(new ServerLogin(userName, principalId, isDisabled, created, lastModified, defaultDatabase));
-                    }
-                }
-            }
-
-            return logins;
-        }
-
-        public OperationResult AddLogin(string serverAddress, string username,
-            string password, string loginUsername, string loginPassword)
-        {
-            if (string.IsNullOrWhiteSpace(serverAddress))
-                throw new ArgumentNullException(nameof(serverAddress));
-
-            if (string.IsNullOrWhiteSpace(username))
-                throw new ArgumentNullException(nameof(username));
-
-            if (string.IsNullOrWhiteSpace(password))
-                throw new ArgumentNullException(nameof(password));
-
-            if (string.IsNullOrWhiteSpace(loginUsername))
-                throw new ArgumentNullException(nameof(loginUsername));
-
-            if (string.IsNullOrWhiteSpace(loginPassword))
-                throw new ArgumentNullException(nameof(loginPassword));
-
-            var hasInvalidSymbols = SqlStringValidator.HasInvalidSymbols(loginUsername)
-                                    || SqlStringValidator.HasInvalidSymbols(loginPassword);
-
-            if (hasInvalidSymbols)
-            {
-                return new OperationResult(false, "The username or password contains illegal characters");
-            }
-
-            var isInjectionAttempt = SqlStringValidator.HasInjectionCommand(loginUsername)
-                                     || SqlStringValidator.HasInjectionCommand(loginPassword);
-
-            if (isInjectionAttempt)
-            {
-                return new OperationResult(false, "The username or password contains illegal characters");
-            }
-
-            var connectionString = ConnectionStringBuilder.FromCredentials(serverAddress, username, password);
-
-            using (var connection = new SqlConnection(connectionString))
-            {
-                connection.Open();
-
-                using (var command = new SqlCommand($"CREATE LOGIN [{loginUsername}] WITH PASSWORD = '{loginPassword}'", connection))
-                {
-                    command.ExecuteNonQuery();
-                }
-            }
-
+            await command.ExecuteNonQueryAsync(cancellationToken);
             return new OperationResult(true);
         }
-
-        public OperationResult DeleteLogin(string serverAddress, string username,
-            string password, string loginUsername)
+        catch (SqlException ex)
         {
-            if (string.IsNullOrWhiteSpace(serverAddress))
-                throw new ArgumentNullException(nameof(serverAddress));
-
-            if (string.IsNullOrWhiteSpace(username))
-                throw new ArgumentNullException(nameof(username));
-
-            if (string.IsNullOrWhiteSpace(password))
-                throw new ArgumentNullException(nameof(password));
-
-            if (string.IsNullOrWhiteSpace(loginUsername))
-                throw new ArgumentNullException(nameof(loginUsername));
-
-            var hasInvalidSymbols = SqlStringValidator.HasInvalidSymbols(loginUsername);
-
-            if (hasInvalidSymbols)
+            // CREATE LOGIN embeds the password, so never display server text from this batch.
+            var message = ex.Number switch
             {
-                return new OperationResult(false, "The username contains illegal characters");
-            }
-
-            var isInjectionAttempt = SqlStringValidator.HasInjectionCommand(loginUsername);
-
-            if (isInjectionAttempt)
-            {
-                return new OperationResult(false, "The username contains illegal characters");
-            }
-
-            var connectionString = ConnectionStringBuilder.FromCredentials(serverAddress, username, password);
-
-            using (var connection = new SqlConnection(connectionString))
-            {
-                connection.Open();
-
-                using (var command = new SqlCommand($"DROP LOGIN [{loginUsername}]", connection))
-                {
-                    command.ExecuteNonQuery();
-                }
-            }
-
-            return new OperationResult(true);
-        }
-
-        public List<DatabaseRole> GetRolesForUserInDatabase(string serverAddress, string username,
-            string password, string catalog, string loginUsername)
-        {
-            if (string.IsNullOrWhiteSpace(serverAddress))
-                throw new ArgumentNullException(nameof(serverAddress));
-
-            if (string.IsNullOrWhiteSpace(username))
-                throw new ArgumentNullException(nameof(username));
-
-            if (string.IsNullOrWhiteSpace(password))
-                throw new ArgumentNullException(nameof(password));
-
-            if (string.IsNullOrWhiteSpace(catalog))
-                throw new ArgumentNullException(nameof(catalog));
-
-            if (string.IsNullOrWhiteSpace(loginUsername))
-                throw new ArgumentNullException(nameof(loginUsername));
-
-            var connectionString = ConnectionStringBuilder.FromCredentials(serverAddress, username, password, catalog);
-
-            var roles = new List<DatabaseRole>
-            {
-                new DatabaseRole(SqlConstants.OWNER),
-                new DatabaseRole(SqlConstants.ACCESS_ADMIN),
-                new DatabaseRole(SqlConstants.SECURITY_ADMIN),
-                new DatabaseRole(SqlConstants.DDL_ADMIN),
-                new DatabaseRole(SqlConstants.BACKUP_OPERATOR),
-                new DatabaseRole(SqlConstants.DATA_READER),
-                new DatabaseRole(SqlConstants.DATA_WRITER),
-                new DatabaseRole(SqlConstants.DENY_DATA_READER),
-                new DatabaseRole(SqlConstants.DENY_DATA_WRITER),
+                15025 => "A login with this name already exists.",
+                15118 => "The password does not meet the server's password policy.",
+                _ => $"Could not create the login (SQL Server error {ex.Number})."
             };
-
-            using (var connection = new SqlConnection(connectionString))
-            {
-                connection.Open();
-
-                const string SQL =
-                    "SELECT dbprincipals.name AS RoleName, dbuserprincipals.name AS Username FROM sys.database_role_members dbrolemembers "
-                    + "INNER JOIN sys.database_principals dbprincipals ON dbprincipals.principal_id = dbrolemembers.role_principal_id "
-                    + "INNER JOIN sys.database_principals dbuserprincipals ON dbuserprincipals.principal_id = dbrolemembers.member_principal_id "
-                    + "WHERE dbuserprincipals.name = @loginUsername";
-
-                using (var command = new SqlCommand(SQL, connection))
-                {
-                    command.Parameters.Add("@loginUsername", loginUsername);
-
-                    using (var reader = command.ExecuteReader())
-                    {
-                        while (reader.Read())
-                        {
-                            var ownedRole = reader.GetString(0);
-
-                            var role = roles.SingleOrDefault(x => x.RawSqlRoleName == ownedRole);
-
-                            if (role == null)
-                                continue; // Unsupported by client
-
-                            role.Value = true;
-                        }
-                    }
-                }
-            }
-
-            return roles;
+            return new OperationResult(false, message);
         }
+    }
 
-        public OperationResult AddRoleForUser(string serverAddress, string username,
-            string password, string catalog, string loginUsername, string roleName)
+    public async Task<OperationResult> DeleteLoginAsync(string serverAddress, string username, string password,
+        string loginUsername, CancellationToken cancellationToken = default)
+    {
+        if (!IsValidLoginField(loginUsername))
+            return new OperationResult(false, "Invalid login name.");
+
+        await using var connection = CreateConnection(serverAddress, username, password);
+        await connection.OpenAsync(cancellationToken);
+        using var command = new SqlCommand(SqlStatements.DropLogin(loginUsername), connection);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        return new OperationResult(true);
+    }
+
+    public async Task<List<DatabaseRole>> GetRolesForUserInDatabaseAsync(string serverAddress, string username,
+        string password, string catalog, string loginUsername, CancellationToken cancellationToken = default)
+    {
+        const string query = """
+            SELECT r.name
+            FROM sys.database_role_members m
+            INNER JOIN sys.database_principals r ON r.principal_id = m.role_principal_id
+            WHERE m.member_principal_id = @id
+            """;
+
+        if (!IsValidLoginField(loginUsername))
+            throw new ArgumentException("Invalid login name.", nameof(loginUsername));
+
+        await using var connection = CreateConnection(serverAddress, username, password, catalog);
+        var loginSid = await GetLoginSidAsync(serverAddress, username, password, loginUsername, cancellationToken);
+        await connection.OpenAsync(cancellationToken);
+        var principalId = await GetMappedUserIdAsync(connection, null, loginUsername, loginSid, cancellationToken);
+
+        var memberships = new HashSet<string>();
+        if (principalId is not null)
         {
-            if (string.IsNullOrWhiteSpace(serverAddress))
-                throw new ArgumentNullException(nameof(serverAddress));
-
-            if (string.IsNullOrWhiteSpace(username))
-                throw new ArgumentNullException(nameof(username));
-
-            if (string.IsNullOrWhiteSpace(password))
-                throw new ArgumentNullException(nameof(password));
-
-            if (string.IsNullOrWhiteSpace(loginUsername))
-                throw new ArgumentNullException(nameof(loginUsername));
-
-            var hasInvalidSymbols = SqlStringValidator.HasInvalidSymbols(loginUsername);
-
-            if (hasInvalidSymbols)
-            {
-                return new OperationResult(false, "The username contains illegal characters");
-            }
-
-            var isInjectionAttempt = SqlStringValidator.HasInjectionCommand(loginUsername);
-
-            if (isInjectionAttempt)
-            {
-                return new OperationResult(false, "The username contains illegal characters");
-            }
-
-            var isValidRole = SqlStringValidator.IsValidRole(roleName);
-
-            if (!isValidRole)
-            {
-                return new OperationResult(false, "The given role does not exist in SQL");
-            }
-
-            var connectionString = ConnectionStringBuilder.FromCredentials(serverAddress, username, password, catalog);
-
-            using (var connection = new SqlConnection(connectionString))
-            {
-                connection.Open();
-
-                var hasCatalogUser = HasUserInDatabase(loginUsername, connection);
-
-                if (!hasCatalogUser)
-                {
-                    // If the user doesn't have a mapping, we need to create a user
-                    // in the target database prior to adding the role
-                    using (var command = new SqlCommand($"CREATE USER [{loginUsername}] FOR LOGIN {loginUsername}", connection))
-                    {
-                        command.ExecuteNonQuery();
-                    }
-                }
-
-                using (var command = new SqlCommand("sp_addrolemember", connection))
-                {
-                    command.CommandType = CommandType.StoredProcedure;
-
-                    command.Parameters
-                        .Add("@membername", loginUsername)
-                        .Add("@rolename", roleName);
-
-                    using (var _ = command.ExecuteReader())
-                    {
-                        // Nothing much to do here
-                    }
-                }
-            }
-
-            return new OperationResult(true);
+            using var command = new SqlCommand(query, connection);
+            command.Parameters.Add("@id", SqlDbType.Int).Value = principalId;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                memberships.Add(reader.GetString(0));
         }
 
-        public OperationResult DeleteRoleForUser(string serverAddress, string username,
-            string password, string catalog, string loginUsername, string roleName)
+        return DatabaseRole.Supported.Keys.Select(name => new DatabaseRole(name, memberships.Contains(name))).ToList();
+    }
+
+    public Task<OperationResult> AddRoleForUserAsync(string serverAddress, string username, string password,
+        string catalog, string loginUsername, string roleName, CancellationToken cancellationToken = default) =>
+        ChangeRoleAsync(serverAddress, username, password, catalog, loginUsername, roleName, add: true, cancellationToken);
+
+    public Task<OperationResult> DeleteRoleForUserAsync(string serverAddress, string username, string password,
+        string catalog, string loginUsername, string roleName, CancellationToken cancellationToken = default) =>
+        ChangeRoleAsync(serverAddress, username, password, catalog, loginUsername, roleName, add: false, cancellationToken);
+
+    private static async Task<OperationResult> ChangeRoleAsync(string serverAddress, string username, string password,
+        string catalog, string loginUsername, string roleName, bool add, CancellationToken cancellationToken)
+    {
+        if (!IsValidLoginField(loginUsername))
+            return new OperationResult(false, "Invalid login name.");
+
+        if (!DatabaseRole.Supported.ContainsKey(roleName))
+            return new OperationResult(false, "Unsupported database role.");
+
+        await using var connection = CreateConnection(serverAddress, username, password, catalog);
+        var loginSid = await GetLoginSidAsync(serverAddress, username, password, loginUsername, cancellationToken);
+        await connection.OpenAsync(cancellationToken);
+
+        // Keep the database user and its role membership in sync if either operation fails.
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        var principalId = await GetMappedUserIdAsync(connection, transaction, loginUsername, loginSid, cancellationToken);
+
+        if (add)
         {
-            if (string.IsNullOrWhiteSpace(serverAddress))
-                throw new ArgumentNullException(nameof(serverAddress));
-
-            if (string.IsNullOrWhiteSpace(username))
-                throw new ArgumentNullException(nameof(username));
-
-            if (string.IsNullOrWhiteSpace(password))
-                throw new ArgumentNullException(nameof(password));
-
-            if (string.IsNullOrWhiteSpace(loginUsername))
-                throw new ArgumentNullException(nameof(loginUsername));
-
-            var hasInvalidSymbols = SqlStringValidator.HasInvalidSymbols(loginUsername);
-
-            if (hasInvalidSymbols)
+            if (principalId is null)
             {
-                return new OperationResult(false, "The username contains illegal characters");
+                await ExecuteAsync(SqlStatements.CreateUser(loginUsername));
+                if (await GetMappedUserIdAsync(connection, transaction, loginUsername, loginSid, cancellationToken) is null)
+                    return new OperationResult(false, "Could not verify the new database user.");
             }
 
-            var isInjectionAttempt = SqlStringValidator.HasInjectionCommand(loginUsername);
-
-            if (isInjectionAttempt)
-            {
-                return new OperationResult(false, "The username contains illegal characters");
-            }
-
-            var isValidRole = SqlStringValidator.IsValidRole(roleName);
-
-            if (!isValidRole)
-            {
-                return new OperationResult(false, "The given role does not exist in SQL");
-            }
-
-            var connectionString = ConnectionStringBuilder.FromCredentials(serverAddress, username, password, catalog);
-
-            using (var connection = new SqlConnection(connectionString))
-            {
-                connection.Open();
-
-                var hasCatalogUser = HasUserInDatabase(loginUsername, connection);
-
-                if (!hasCatalogUser)
-                {
-                    return new OperationResult(false, "The given user does not have this role in the target database");
-                }
-
-                using (var command = new SqlCommand("sp_droprolemember", connection))
-                {
-                    command.CommandType = CommandType.StoredProcedure;
-
-                    command.Parameters
-                        .Add("@membername", loginUsername)
-                        .Add("@rolename", roleName);
-
-                    using (var _ = command.ExecuteReader())
-                    {
-                        // Nothing much to do here
-                    }
-                }
-
-                const string ROLES_IN_DATABASE_SQL =
-                    "SELECT COUNT(*) FROM sys.database_role_members dbrolemembers "
-                    + "INNER JOIN sys.database_principals dbprincipals ON dbprincipals.principal_id = dbrolemembers.role_principal_id "
-                    + "INNER JOIN sys.database_principals dbuserprincipals ON dbuserprincipals.principal_id = dbrolemembers.member_principal_id "
-                    + "WHERE dbuserprincipals.name = @loginUsername";
-
-                bool hasOtherRolesInDatabase;
-
-                using (var command = new SqlCommand(ROLES_IN_DATABASE_SQL, connection))
-                {
-                    command.Parameters
-                        .Add("@loginUsername", loginUsername);
-
-                    using (var reader = command.ExecuteReader())
-                    {
-                        reader.Read();
-
-                        hasOtherRolesInDatabase = reader.GetInt32(0) >= 1;
-                    }
-                }
-
-                if (!hasOtherRolesInDatabase)
-                {
-                    using (var command = new SqlCommand($"DROP USER [{loginUsername}]", connection))
-                    {
-                        command.ExecuteNonQuery();
-                    }
-                }
-            }
-
-            return new OperationResult(true);
+            await ExecuteAsync(SqlStatements.AddRole(loginUsername, roleName));
         }
-
-        private static bool HasUserInDatabase(string loginUsername, SqlConnection connection)
+        else
         {
-            using (var command = new SqlCommand("SELECT COUNT(*) FROM sys.database_principals WHERE [name] = @loginUsername", connection))
-            {
-                command.Parameters
-                    .Add("@loginUsername", loginUsername);
+            if (principalId is null)
+                return new OperationResult(false, "No database user is mapped to this login.");
 
-                using (var reader = command.ExecuteReader())
-                {
-                    reader.Read();
+            await ExecuteAsync(SqlStatements.DropRole(loginUsername, roleName));
 
-                    return reader.GetInt32(0) == 1;
-                }
-            }
+            // Count all roles, including custom roles that the UI does not show.
+            const string countRoles = "SELECT COUNT(*) FROM sys.database_role_members WHERE member_principal_id = @id";
+            using var count = new SqlCommand(countRoles, connection, transaction);
+            count.Parameters.Add("@id", SqlDbType.Int).Value = principalId;
+            if (await count.ExecuteScalarAsync(cancellationToken) is 0)
+                await ExecuteAsync(SqlStatements.DropUser(loginUsername));
         }
+
+        await transaction.CommitAsync(cancellationToken);
+        return new OperationResult(true);
+
+        async Task ExecuteAsync(string sql)
+        {
+            using var command = new SqlCommand(sql, connection, transaction);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+    }
+
+    private static async Task<byte[]> GetLoginSidAsync(string serverAddress, string username, string password,
+        string loginUsername, CancellationToken cancellationToken)
+    {
+        // Azure SQL Database exposes SQL logins in master. A recreated login can have a new SID.
+        await using var master = CreateConnection(serverAddress, username, password);
+        await master.OpenAsync(cancellationToken);
+        using var command = new SqlCommand("SELECT sid FROM sys.sql_logins WHERE name = @loginUsername", master);
+        command.Parameters.Add("@loginUsername", SqlDbType.NVarChar, 128).Value = loginUsername;
+        return await command.ExecuteScalarAsync(cancellationToken) as byte[]
+            ?? throw new InvalidOperationException("The SQL login no longer exists or you cannot view it in master.");
+    }
+
+    private static async Task<int?> GetMappedUserIdAsync(SqlConnection connection, SqlTransaction? transaction,
+        string loginUsername, byte[] loginSid, CancellationToken cancellationToken)
+    {
+        const string query = """
+            SELECT principal_id, CASE WHEN type = 'S' AND authentication_type = 1 THEN sid END
+            FROM sys.database_principals WHERE name = @loginUsername
+            """;
+        using var command = new SqlCommand(query, connection, transaction);
+        command.Parameters.Add("@loginUsername", SqlDbType.NVarChar, 128).Value = loginUsername;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+            return null;
+
+        EnsureLoginMatchesUser(loginSid, reader.GetValue(1) as byte[], connection.Database);
+        return reader.GetInt32(0);
+    }
+
+    internal static void EnsureLoginMatchesUser(byte[] loginSid, byte[]? userSid, string catalog)
+    {
+        if (userSid is null || !loginSid.AsSpan().SequenceEqual(userSid))
+            throw new InvalidOperationException(
+                $"A principal with the same name exists in '{catalog}' but is not mapped to this login. Check the user mapping before editing roles.");
+    }
+
+    private static SqlConnection CreateConnection(string serverAddress, string username, string password,
+        string catalog = "master") =>
+        new(ConnectionStringBuilder.FromCredentials(serverAddress, username, password, catalog));
+
+    private static bool IsValidLoginField(string value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value);
+        return value.Length <= 128 && !value.Contains('\0');
     }
 }

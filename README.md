@@ -1,37 +1,88 @@
-# Azuser - Azure SQL Server User Management
+<h1 align="center">
+  <img src=".resources/Icon.png" width="84" alt="" /><br />
+  Azuser
+</h1>
 
-![Azuser](https://github.com/Inzanit/azuser/blob/master/.resources/ReadMeIntro.gif?raw=true)
+<p align="center">
+  <strong>Manage Azure SQL Database and SQL Server logins without writing T-SQL.</strong><br />
+  Free and open source for Windows, macOS and Linux.
+</p>
 
-## 🎉 The port to .NET Core is underway! This project is being revived, and all developmental work is being done on the `master` branch.
+<p align="center">
+  <a href="https://github.com/patrickklaeren/azuser/releases">Downloads</a> ·
+  <a href="#get-started">Get started</a> ·
+  <a href="#how-azuser-manages-access">How it works</a> ·
+  <a href="https://github.com/patrickklaeren/azuser/issues">Report an issue</a> ·
+  <a href="LICENSE">MIT licence</a>
+</p>
 
-## Motivation
+Azuser (pronounced *as-user*) is a desktop app for developers and database administrators who want to manage one SQL login across several databases from a single window.
 
-Pronounced As-user, Azuser eliminates the need for using a command line interface to manage SQL Server users and logins. It is currently not possible to easily manage users for databases through a GUI like SQL Server Management Studio (SSMS) - user management is achieved through the CLI with verbose options to configure users' roles for a given database. Azuser is a lightweight desktop application written in WPF, aimed at completely removing the need for any command line interface, ensuring database users have and get the right access.
+Say your reporting service needs to read from both `Accounts` and `Sales`. Select the `reporting` login, choose **Edit roles**, tick **Data Reader** in each database and click **Save roles** once. Azuser creates the database users you need and applies your changes.
 
-## What does it do
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".resources/Roles-Dark.png" />
+    <img src=".resources/Roles-Light.png" width="660" alt="Azuser role editor with Data Reader selected for the reporting login in the Sales database" />
+  </picture>
+</p>
 
-- Add, edit and drop logins from your SQL Server database
-- Add, edit and drop users for logins from your SQL Server database
+## How Azuser manages access
 
-Azuser automatically manages users for logins on your server.
+A **login** signs in to the server. A **user** represents that login inside a database. A **role** gives the user a set of permissions. Azuser handles the link between them so you can concentrate on which roles each account needs.
 
-**Azuser works for both Azure and non-Azure SQL Server databases.**
+- **Find a login.** Sort by name, default database, creation date or last change. See which logins are disabled and browse the databases visible to your account.
+- **Set up a new account.** Choose **Add login** to create a login and go straight to the role editor. When you grant the first role, Azuser creates a matching database user if needed.
+- **Review roles across databases.** Switch between databases without losing your edits. The editor shows nine fixed database roles, including Data Reader, Data Writer and Owner. Custom roles and direct grants are outside this view.
+- **Retry a partial save.** Azuser commits each role change separately. If one fails, earlier changes stay in effect. Fix the problem and save again to apply the remaining edits.
 
-## Spot a bug, issue or something else?
+> [!IMPORTANT]
+> **Removing the last role also drops the database user**, including any permissions granted directly to that user. **Delete login** removes the server login after confirmation and leaves its database users in place. If you recreate a login with the same name, Azuser checks its identity before allowing changes to an existing user.
 
-Feel free to [submit an issue](https://github.com/Inzanit/azuser/issues/new) via this repository, on GitHub. Contributions are also welcome.
+## Get started
 
-## Do with it what you want
+Look for **Azuser v2.0** or later on [GitHub Releases](https://github.com/patrickklaeren/azuser/releases). Both download formats include .NET. Choose the `-single` archive for one executable, or the standard archive to keep the application files in a folder.
 
-Azuser is licensed under MIT, you're free to do with it what you want. Contribute, download it, fork it, steal it, sell it, repurpose it.
+| Platform | Single executable | Launch after extracting |
+| --- | --- | --- |
+| Windows x64 | `Azuser-v2.0-win-x64-single.zip` | `Azuser.exe` |
+| Linux x64 | `Azuser-v2.0-linux-x64-single.tar.gz` | `./Azuser` |
+| macOS on Apple silicon | `Azuser-v2.0-osx-arm64-single.tar.gz` | `./Azuser` |
+| macOS on Intel | `Azuser-v2.0-osx-x64-single.tar.gz` | `./Azuser` |
 
-## Stack
+You can also [run Azuser from source](#build-and-contribute).
 
-Azuser is split into two projects, the desktop client and the database management project.
+[Connect to your server](.resources/Connect.png) using SQL authentication. Your account needs access to `master` and permission to manage the relevant logins, users and roles. Azuser encrypts the connection and requires a trusted certificate that matches the server address.
 
-The desktop client is written in WPF, using the MVVM architecture, targeting .NET Framework 4.7, using C#7. A number of small, reliable, dependencies have been added:
+**Remember server and username** saves those two fields in `Azuser/login.json` under your local application data directory. Azuser never saves your password. To clear the saved details, untick the option and connect successfully.
 
-- [Mahapps Metro](https://github.com/MahApps/MahApps.Metro) for styling and controls
-- [Serilog](https://github.com/serilog/serilog) for logging
+## Build and contribute
 
-The second project, `Azuser.Services` is where the magic happens. This project targets .NET Standard 2.0 and is fully capable of standing alone, without the desktop client. This project has no dependencies other than the .NET libraries for the SQL client.
+Azuser uses [Avalonia](https://avaloniaui.net/) and .NET 11. The [desktop client](src/Azuser.Client) handles the interface, and the [SQL service](src/Azuser.Services) talks to the server through Microsoft.Data.SqlClient.
+
+Install the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) and run these commands from the repository root.
+
+```sh
+dotnet build Azuser.slnx -c Release
+dotnet test Azuser.slnx -c Release --no-build
+dotnet run --project src/Azuser.Client -c Release --no-build
+```
+
+The [test suite](tests/Azuser.Tests) runs offline. You can exercise the desktop workflows without a SQL Server instance.
+
+<details>
+<summary>Publish a self-contained build</summary>
+
+For Linux x64, run the following command.
+
+```sh
+dotnet publish src/Azuser.Client -c Release -r linux-x64 --self-contained -o artifacts/linux-x64
+```
+
+For other platforms, replace `linux-x64` in both places with `win-x64`, `osx-arm64` (Apple silicon) or `osx-x64` (Intel). Add `-p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true` for a single executable. Launch `Azuser.exe` on Windows or `./Azuser` on macOS and Linux.
+
+The [release workflow](.github/workflows/Release.yml) builds and tests all four targets on pull requests and pushes to `master`. A successful push to `master` uploads all eight archives as workflow artifacts. The first successful run for a new `Version` in [Directory.Build.props](Directory.Build.props) also tags the tested commit and publishes the archives on GitHub Releases. Later builds of the same version leave the published release unchanged.
+
+</details>
+
+Found a bug or have an idea for Azuser? [Open an issue](https://github.com/patrickklaeren/azuser/issues/new) or send a pull request.

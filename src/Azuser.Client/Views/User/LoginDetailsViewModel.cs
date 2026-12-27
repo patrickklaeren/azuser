@@ -1,195 +1,94 @@
-﻿using System;
-using System.Text;
-using System.Threading.Tasks;
-using System.Windows.Input;
 using Azuser.Client.DatabaseScopes;
-using Azuser.Client.Framework;
-using Azuser.Client.Helpers;
 using Azuser.Services;
-using Microsoft.Extensions.DependencyInjection;
-using Serilog;
+using Azuser.Services.Model;
 
-namespace Azuser.Client.Views.User
+namespace Azuser.Client.Views.User;
+
+public sealed class LoginDetailsViewModel(IDatabaseService service, ConnectionScope connection,
+    IEnumerable<Database> databases, string? login) : BusyViewModel
 {
-    public class LoginDetailsViewModel : ViewModelBase
+    public string Username { get; set => Set(ref field, value ?? ""); } = login ?? "";
+    public string? Password { get; set => Set(ref field, value); }
+    public string? ConfirmedPassword { get; set => Set(ref field, value); }
+    public bool IsNew { get; private set => Set(ref field, value); } = login is null;
+    public bool CreatedLogin { get; private set; }
+    public bool LoadFailed { get; private set => Set(ref field, value); }
+    public List<DatabaseViewModel> Databases { get; } = databases.Select(db => new DatabaseViewModel(db.Name)).ToList();
+    public DatabaseViewModel? SelectedDatabase { get; set => Set(ref field, value); }
+
+    public Task CreateAsync() => RunAsync("Could not create the login.", async () =>
     {
-        private readonly IMessageBoxHelper _messageBoxHelper;
-        private readonly IDatabaseService _databaseService;
-        private readonly IShellManager _shellManager;
-        private readonly IServiceScopeFactory _serviceScopeFactory;
+        if (!IsNew)
+            return;
 
-        private string _username;
-        private string _password;
-        private string _confirmedPassword;
-
-        private ConnectionScope _connectionScope;
-        private readonly TaskCompletionSource<bool> _loginCompletionSource = new TaskCompletionSource<bool>();
-        private bool _isNewUser = true;
-        private bool _hasCreatedNewUserInSession;
-        private ServerRolesViewModel _rolesViewModel;
-
-        public LoginDetailsViewModel(IMessageBoxHelper messageBoxHelper, IDatabaseService databaseService,
-            IShellManager shellManager, IServiceScopeFactory serviceScopeFactory)
+        var user = Username.Trim();
+        if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(Password))
         {
-            _messageBoxHelper = messageBoxHelper;
-            _databaseService = databaseService;
-            _shellManager = shellManager;
-            _serviceScopeFactory = serviceScopeFactory;
+            Error = "Enter a username and password.";
+            return;
+        }
+        if (Password != ConfirmedPassword)
+        {
+            Error = "The passwords do not match.";
+            return;
         }
 
-        public ServerRolesViewModel RolesViewModel
+        var result = await service.AddLoginAsync(connection.ServerAddress, connection.Username,
+            connection.Password, user, Password);
+        if (!result.IsSuccessful)
         {
-            get => _rolesViewModel;
-            set => Set(ref _rolesViewModel, value);
+            Error = result.Message;
+            return;
         }
 
-        public string Username
-        {
-            get => _username;
-            set => Set(ref _username, value);
-        }
+        Username = user;
+        Password = ConfirmedPassword = null;
+        CreatedLogin = true;
+        IsNew = false;
+    });
 
-        public string Password
+    public async Task LoadRolesAsync()
+    {
+        LoadFailed = false;
+        await RunAsync("Could not load roles.", async () =>
         {
-            get => _password;
-            set => Set(ref _password, value);
-        }
+            if (IsNew || SelectedDatabase is not { Roles: null } db)
+                return;
 
-        public string ConfirmedPassword
-        {
-            get => _confirmedPassword;
-            set => Set(ref _confirmedPassword, value);
-        }
+            var roles = await service.GetRolesForUserInDatabaseAsync(connection.ServerAddress, connection.Username,
+                connection.Password, db.Name, Username);
+            db.Roles = roles.Select(role => new RoleViewModel(role)).ToList();
+        });
+        LoadFailed = Error is not null;
+    }
 
-        public bool IsNewUser
+    public Task SaveAsync() => RunAsync("Could not save roles.", async () =>
+    {
+        if (IsNew)
+            return;
+
+        foreach (var db in Databases)
         {
-            get => _isNewUser;
-            set
+            if (db.Roles is null)
+                continue;
+
+            // Removing the last role also removes the mapped user. Apply grants first when swapping roles.
+            foreach (var role in db.Roles.Where(r => r.HasChanged).OrderByDescending(r => r.Value))
             {
-                if (Set(ref _isNewUser, value))
-                {
-                    RaisePropertyChanged(() => IsRolesSelected);
-                }
-            }
-        }
-
-        public bool IsRolesSelected => !IsNewUser;
-
-        public Task<bool> WaitForLoginDetails(ConnectionScope connectionScope)
-        {
-            _connectionScope = connectionScope;
-
-            return _loginCompletionSource.Task;
-        }
-
-        public async Task<bool> WaitForExistingLoginDetails(string username, ConnectionScope connectionScope)
-        {
-            _connectionScope = connectionScope;
-
-            IsNewUser = false;
-            Username = username;
-
-            await LoadUserRoles();
-
-            return await _loginCompletionSource.Task;
-        }
-
-        private async Task LoadUserRoles()
-        {
-            using var scope = _serviceScopeFactory.CreateScope();
-            
-            RolesViewModel = scope.ServiceProvider.GetRequiredService<ServerRolesViewModel>();
-
-            await RolesViewModel.InitializeAsync(Username, _connectionScope);
-        }
-
-        private string BuildValidation()
-        {
-            var builder = new StringBuilder();
-
-            if (string.IsNullOrWhiteSpace(Username))
-            {
-                builder.AppendLine("- A valid server address needs to be entered");
-            }
-
-            if (string.IsNullOrWhiteSpace(Password))
-            {
-                builder.AppendLine("- A valid username needs to be entered");
-            }
-
-            if (string.IsNullOrWhiteSpace(ConfirmedPassword))
-            {
-                builder.AppendLine("- The password must be confirmed");
-            }
-
-            if (Password != ConfirmedPassword)
-            {
-                builder.AppendLine("- The confirmed password must match the previous password");
-            }
-
-            return builder.ToString();
-        }
-
-        public ICommand CancelCommand => new RelayCommand(Cancel);
-
-        private void Cancel()
-        {
-            _loginCompletionSource.SetResult(_hasCreatedNewUserInSession);
-        }
-
-        public ICommand SaveCommand => new AsyncRelayCommand(Save);
-
-        private async Task Save()
-        {
-            try
-            {
-                _shellManager.SetLoadingData(true);
-
-                if (!IsNewUser)
-                {
-                    if (RolesViewModel != null)
-                    {
-                        await RolesViewModel.Save();
-                    }
-
-                    _loginCompletionSource.SetResult(_hasCreatedNewUserInSession);
-                    return;
-                }
-
-                var validation = BuildValidation();
-
-                if (!string.IsNullOrWhiteSpace(validation))
-                {
-                    _messageBoxHelper.ShowWarning($"Fix the following issues before the login can be created:\n\n{validation}");
-                    return;
-                }
-
-                var result = await Task.Run(() => _databaseService.AddLogin(_connectionScope.ServerAddress,
-                    _connectionScope.Username, _connectionScope.Password, Username, ConfirmedPassword));
+                var result = role.Value
+                    ? await service.AddRoleForUserAsync(connection.ServerAddress, connection.Username,
+                        connection.Password, db.Name, Username, role.RawSqlRoleName)
+                    : await service.DeleteRoleForUserAsync(connection.ServerAddress, connection.Username,
+                        connection.Password, db.Name, Username, role.RawSqlRoleName);
 
                 if (!result.IsSuccessful)
                 {
-                    Log.Error("Failed creating login, with reason: {resultMessage}", result.Message);
-                    _messageBoxHelper.ShowError($"Failed creating login: {result.Message}");
+                    Error = $"{db.Name} · {role.Name} — {result.Message}";
                     return;
                 }
 
-                _hasCreatedNewUserInSession = true;
-
-                IsNewUser = false;
-
-                await LoadUserRoles();
-            }
-            catch (Exception e)
-            {
-                Log.Error(e, "Failed saving login details");
-
-                _messageBoxHelper.ShowError("Something went wrong creating the login, please try again.");
-            }
-            finally
-            {
-                _shellManager.SetLoadingData(false);
+                role.AcceptChange();
             }
         }
-    }
+    });
 }

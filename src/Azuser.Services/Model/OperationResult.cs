@@ -2,12 +2,7 @@
 {
     public sealed class OperationResult
     {
-        internal OperationResult(bool successful)
-        {
-            IsSuccessful = successful;
-        }
-
-        internal OperationResult(bool successful, string message)
+        public OperationResult(bool successful, string message = "")
         {
             IsSuccessful = successful;
             Message = message;

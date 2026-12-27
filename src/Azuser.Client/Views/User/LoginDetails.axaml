@@ -1,0 +1,67 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:Azuser.Client.Views.User"
+        x:Class="Azuser.Client.Views.User.LoginDetails" x:DataType="local:LoginDetailsViewModel"
+        Title="Login details" Width="740" Height="590" MinWidth="580" MinHeight="460"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Grid RowDefinitions="3,*,Auto,Auto">
+    <ProgressBar Height="3" IsVisible="{Binding IsBusy}" IsIndeterminate="{Binding IsBusy}" />
+    <ScrollViewer Grid.Row="1" IsVisible="{Binding IsNew}" IsEnabled="{Binding !IsBusy}">
+      <StackPanel MaxWidth="380" Margin="24" VerticalAlignment="Center">
+        <TextBlock Classes="title" Text="Add login" />
+        <TextBlock Classes="secondary" Margin="0,6,0,10" Text="Create the login, then choose its database roles." />
+        <TextBlock Classes="label" Text="Username" />
+        <TextBox x:Name="User" Text="{Binding Username}" AutomationProperties.Name="Username" />
+        <TextBlock Classes="label" Text="Password" />
+        <TextBox PasswordChar="●" Text="{Binding Password}" AutomationProperties.Name="Password" />
+        <TextBlock Classes="label" Text="Confirm password" />
+        <TextBox PasswordChar="●" Text="{Binding ConfirmedPassword}" AutomationProperties.Name="Confirm password" />
+      </StackPanel>
+    </ScrollViewer>
+
+    <Grid Grid.Row="1" Margin="24,20,24,0" RowDefinitions="Auto,Auto,*"
+          IsVisible="{Binding !IsNew}" IsEnabled="{Binding !IsBusy}">
+      <TextBlock Classes="title" Text="{Binding Username, StringFormat='Roles for {0}'}"
+                 ToolTip.Tip="{Binding Username}" TextTrimming="CharacterEllipsis" />
+      <TextBlock Grid.Row="1" Classes="secondary" Margin="0,6,0,18"
+                 Text="Select a database to edit its roles. Removing the last role also removes the database user." />
+      <Grid Grid.Row="2" ColumnDefinitions="2*,3*" RowDefinitions="Auto,*" ColumnSpacing="24" RowSpacing="6">
+        <TextBlock FontWeight="SemiBold" Text="Databases" />
+        <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="Database roles" />
+        <ListBox Grid.Row="1" x:Name="DatabaseList" ItemsSource="{Binding Databases}"
+                 SelectionChanged="SelectDatabase" AutomationProperties.Name="Databases">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="local:DatabaseViewModel">
+              <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" />
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock Grid.Row="1" Grid.Column="1" Classes="secondary" Text="No databases available."
+                   IsVisible="{Binding !Databases.Count}" />
+        <ScrollViewer Grid.Row="1" Grid.Column="1">
+          <ItemsControl ItemsSource="{Binding SelectedDatabase.Roles}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="local:RoleViewModel">
+                <CheckBox Content="{Binding Name}" IsChecked="{Binding Value, Mode=TwoWay}"
+                          ToolTip.Tip="{Binding RawSqlRoleName}" MinHeight="38" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+        <Button Grid.Row="1" Grid.Column="1" VerticalAlignment="Top" Content="Retry loading roles"
+                IsVisible="{Binding LoadFailed}" Command="{Binding LoadRolesAsync}" />
+      </Grid>
+    </Grid>
+
+    <ScrollViewer Grid.Row="2" Margin="24,0" MaxHeight="96"
+                  IsVisible="{Binding Error, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+      <TextBlock Classes="error" Text="{Binding Error}" />
+    </ScrollViewer>
+    <StackPanel Grid.Row="3" Margin="24,16,24,24" Spacing="10" Orientation="Horizontal"
+                HorizontalAlignment="Right" IsEnabled="{Binding !IsBusy}">
+      <Button IsCancel="True" Content="Cancel" Click="Cancel" />
+      <Button IsVisible="{Binding IsNew}" Classes="accent" Content="Create login" Click="CreateLogin" IsDefault="True" />
+      <Button IsVisible="{Binding !IsNew}" Classes="accent" Content="Save roles" Click="SaveRoles" />
+    </StackPanel>
+  </Grid>
+</Window>

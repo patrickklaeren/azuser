@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/Azuser.Client/Azuser.Client.csproj" />
+  <Project Path="src/Azuser.Services/Azuser.Services.csproj" />
+  <Project Path="tests/Azuser.Tests/Azuser.Tests.csproj" />
+</Solution>

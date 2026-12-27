@@ -1,25 +1,160 @@
 name: Release
 
 on:
+  pull_request:
   push:
     branches:
       - master
 
+permissions:
+  contents: read
+
 jobs:
-  windows:
-    name: Windows
-    runs-on: windows-latest
-    env:
-     Runtime: win-x64
+  build:
+    name: Build and test ${{ matrix.rid }}
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+            archive: zip
+          - os: ubuntu-latest
+            rid: linux-x64
+            archive: tar.gz
+          - os: macos-latest
+            rid: osx-arm64
+            archive: tar.gz
+          - os: macos-26-intel
+            rid: osx-x64
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v1
-      - name: Run './build.cmd Clean Restore Compile Publish'
-        run: ./build.cmd Clean Restore Compile Publish
-      - uses: actions/upload-artifact@v1
+      - uses: actions/checkout@v7
         with:
-          name: self-contained-single-win-x64
-          path: artifacts/self-contained-single-win-x64
-      - uses: actions/upload-artifact@v1
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
         with:
-          name: self-contained-win-x64
-          path: artifacts/self-contained-win-x64
+          dotnet-version: 11.0.x
+      - run: dotnet build Azuser.slnx -c Release
+      - run: dotnet test Azuser.slnx -c Release --no-build
+
+      - name: Publish self-contained app
+        if: github.event_name == 'push'
+        run: >-
+          dotnet publish src/Azuser.Client -c Release -r ${{ matrix.rid }}
+          --self-contained -p:DebugType=None -o artifacts/app
+      - name: Publish single executable
+        if: github.event_name == 'push'
+        run: >-
+          dotnet publish src/Azuser.Client -c Release -r ${{ matrix.rid }}
+          --self-contained -p:DebugType=None -o artifacts/single
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+
+      # Archive before uploading to preserve Unix executable permissions.
+      - name: Package downloads
+        id: package
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $version = dotnet msbuild src/Azuser.Client/Azuser.Client.csproj -nologo -getProperty:Version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+(\.\d+)?$') { throw "Invalid version $version" }
+          $base = "Azuser-v$version-${{ matrix.rid }}"
+          $app = "$base.${{ matrix.archive }}"
+          $single = "$base-single.${{ matrix.archive }}"
+          tar -caf $app --exclude="*.pdb" -C artifacts/app .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tar -caf $single --exclude="*.pdb" -C artifacts/single .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+          "app=$app" >> $env:GITHUB_OUTPUT
+          "single=$single" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: ${{ steps.package.outputs.app }}
+          path: ${{ steps.package.outputs.app }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: ${{ steps.package.outputs.single }}
+          path: ${{ steps.package.outputs.single }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+  release:
+    name: Release ${{ needs.build.outputs.tag }}
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.build.outputs.tag }}
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - name: Check release and tag
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          state=$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | if .draft then .target_commitish else \"published\" end")
+          if [[ "$state" == published ]]; then
+            echo "Azuser $TAG is already published."
+            exit 0
+          fi
+          if [[ -n "$state" && "$state" != "$GITHUB_SHA" ]]; then
+            echo "::error::A draft for $TAG already exists for a different commit."
+            exit 1
+          fi
+          ref=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" \
+            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .object.sha")
+          if [[ -n "$ref" && "$ref" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $TAG already exists on a different object."
+            exit 1
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "draft=$state" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v8
+        if: steps.check.outputs.publish == 'true'
+        with:
+          pattern: Azuser-${{ needs.build.outputs.tag }}-*
+          path: downloads
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Publish clients on GitHub Releases
+        if: steps.check.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ steps.check.outputs.draft }}
+        run: |
+          files=(downloads/Azuser-"$TAG"-win-x64{,-single}.zip
+                 downloads/Azuser-"$TAG"-{linux-x64,osx-arm64,osx-x64}{,-single}.tar.gz)
+          for file in "${files[@]}"; do
+            if [[ ! -s "$file" ]]; then
+              echo "::error::Missing client archive $file"
+              exit 1
+            fi
+          done
+
+          # Resume an interrupted upload only for a draft targeting this exact build.
+          if [[ "$DRAFT" == "$GITHUB_SHA" ]]; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+            gh release edit "$TAG" --draft=false --latest
+          else
+            gh release create "$TAG" "${files[@]}" --target "$GITHUB_SHA" \
+              --title "Azuser $TAG" --latest --generate-notes \
+              --notes "Download the **-single** archive for your platform for one executable, or choose the full folder archive. Both include .NET. Extract the archive and launch **Azuser.exe** on Windows or **./Azuser** on Linux and macOS. Use **osx-arm64** for Apple silicon and **osx-x64** for Intel Macs."
+          fi

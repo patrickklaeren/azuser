@@ -2,12 +2,7 @@
 {
     public sealed class ConnectionResult
     {
-        internal ConnectionResult(bool isSuccessful)
-        {
-            IsSuccessful = isSuccessful;
-        }
-
-        internal ConnectionResult(bool isSuccessful, string message)
+        public ConnectionResult(bool isSuccessful, string message = "")
         {
             IsSuccessful = isSuccessful;
             Message = message;

@@ -4,7 +4,7 @@ namespace Azuser.Services.Model
 {
     public sealed class ServerLogin
     {
-        internal ServerLogin(string userName, int principalId, bool isDisabled, DateTime created, DateTime lastModified, string defaultDatabase)
+        public ServerLogin(string userName, int principalId, bool isDisabled, DateTime created, DateTime lastModified, string defaultDatabase)
         {
             Name = userName;
             PrincipalId = principalId;

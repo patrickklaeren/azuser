@@ -2,7 +2,7 @@
 {
     public sealed class Database
     {
-        internal Database(string name)
+        public Database(string name)
         {
             Name = name;
         }
