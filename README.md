@@ -34,7 +34,7 @@ A **login** signs in to the server. A **user** represents that login inside a da
 - **Find a login.** Sort by name, default database, creation date or last change. See which logins are disabled and browse the databases visible to your account.
 - **Set up a new account.** Choose **Add login** to create a login and go straight to the role editor. When you grant the first role, Azuser creates a matching database user if needed.
 - **Review roles across databases.** Switch between databases without losing your edits. The editor shows nine fixed database roles, including Data Reader, Data Writer and Owner. Custom roles and direct grants are outside this view.
-- **Retry a partial save.** Azuser commits each role change separately. If one fails, earlier changes stay in effect. Fix the problem and save again to apply the remaining edits.
+- **Retry a partial save.** Azuser commits each role change separately. If one fails, earlier changes stay in effect. Fix the problem and save again to apply the remaining edits. If the connection drops during a change, the next save first checks whether the server applied it.
 
 > [!IMPORTANT]
 > **Removing the last role also drops the database user**, including any permissions granted directly to that user. **Delete login** removes the server login after confirmation and leaves its database users in place. If you recreate a login with the same name, Azuser checks its identity before allowing changes to an existing user.
