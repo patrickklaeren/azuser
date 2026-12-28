@@ -72,14 +72,25 @@ public sealed class LoginDetailsViewModel(IDatabaseService service, ConnectionSc
             if (db.Roles is null)
                 continue;
 
+            // A lost reply can hide a committed change. Read the memberships before sending it again.
+            if (db.Roles.Any(role => role.IsUnconfirmed))
+            {
+                var current = await service.GetRolesForUserInDatabaseAsync(connection.ServerAddress,
+                    connection.Username, connection.Password, db.Name, Username);
+                foreach (var role in db.Roles.Where(role => role.IsUnconfirmed))
+                    role.Reconcile(current.Any(r => r.RawSqlRoleName == role.RawSqlRoleName && r.Value));
+            }
+
             // Removing the last role also removes the mapped user. Apply grants first when swapping roles.
             foreach (var role in db.Roles.Where(r => r.HasChanged).OrderByDescending(r => r.Value))
             {
+                role.IsUnconfirmed = true;
                 var result = role.Value
                     ? await service.AddRoleForUserAsync(connection.ServerAddress, connection.Username,
                         connection.Password, db.Name, Username, role.RawSqlRoleName)
                     : await service.DeleteRoleForUserAsync(connection.ServerAddress, connection.Username,
                         connection.Password, db.Name, Username, role.RawSqlRoleName);
+                role.IsUnconfirmed = false;
 
                 if (!result.IsSuccessful)
                 {

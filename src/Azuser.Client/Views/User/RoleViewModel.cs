@@ -10,5 +10,14 @@ public sealed class RoleViewModel(DatabaseRole role)
     public bool Value { get; set; } = role.Value;
     public bool HasChanged => Value != _savedValue;
 
+    /// <summary>A change was sent, but no reply says whether the server applied it.</summary>
+    public bool IsUnconfirmed { get; set; }
+
     public void AcceptChange() => _savedValue = Value;
+
+    public void Reconcile(bool serverValue)
+    {
+        _savedValue = serverValue;
+        IsUnconfirmed = false;
+    }
 }
